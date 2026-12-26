@@ -1,10 +1,10 @@
-# pi-freehand
+# pi-freehand-memory
 
 A **daily-driver quality**, **model-agnostic** Pi extension that replicates [Freehand](https://github.com/microsoft/FreeHand)’s self-managed memory model inside [Pi](https://github.com/earendil-works/pi) (`@earendil-works/pi-coding-agent` `>= 1.5.2`).
 
-Following Freehand’s core thesis (*“The Bitter Lesson Comes to Agent Harnesses”*), `pi-freehand` avoids model-specific heuristics, prompt scaffolding, or automatic threshold-based compaction. Instead, it gives *any* frontier model direct read/write ownership over a live `transcript.json` file via `bash`, paired with a per-turn resource meter and provider-safe validation/rollback safeguards.
+Following Freehand’s core thesis (*“The Bitter Lesson Comes to Agent Harnesses”*), `pi-freehand-memory` avoids model-specific heuristics, prompt scaffolding, or automatic threshold-based compaction. Instead, it gives *any* frontier model direct read/write ownership over a live `transcript.json` file via `bash`, paired with a per-turn resource meter and provider-safe validation/rollback safeguards.
 
-> **Purpose of this README:** This document is the complete technical specification and implementation reference for `pi-freehand`. Any agent or engineer implementing or modifying the extension should cross-reference the contracts, invariants, and Pi 1.5.2 APIs documented here.
+> **Purpose of this README:** This document is the complete technical specification and implementation reference for `pi-freehand-memory`. Any agent or engineer implementing or modifying the extension should cross-reference the contracts, invariants, and Pi 1.5.2 APIs documented here.
 
 ---
 
@@ -38,14 +38,11 @@ Freehand (*"The Bitter Lesson Comes to Agent Harnesses"*) replaces automatic fix
 3. **Safety snapshot & validation (`transcript.last_good.json`)** — corrupted JSON or provider-invalid edits never brick a session; the harness reverts and tells the model exactly why.
 4. **Per-turn telemetry meter** — a single-line status readout showing context fill, token usage, cache hit ratio, cost, and elapsed time so the model decides *when* and *how* to trim.
 
-### Operating Modes
+### Modularity: Memory Only (Composes With Pi’s Native Tool Selection)
 
-`pi-freehand` supports two modes so it works both as a practical daily driver and as a faithful Freehand harness:
-
-| Mode | Active Tools | Default? | Use Case |
-|---|---|---|---|
-| `memory-only` | Keeps Pi’s configured tools (default: `read`, `bash`, `edit`, `write`) | **Yes** | Daily-driver coding with Freehand memory self-management |
-| `freehand` | Restricts active tools to `["bash"]` via `pi.setActiveTools(["bash"])` | No (`--freehand-bash-only` or `/freehand mode freehand`) | Pure Freehand single-tool harness |
+`pi-freehand-memory` intentionally manages **only memory/context** and never mutates your active tool loadout. Tool surface and memory management are orthogonal:
+- Use `pi-freehand-memory` with Pi’s default tools (`read`, `bash`, `edit`, `write`, MCP, codemode, etc.) for a daily-driver workflow.
+- Compose with Pi’s built-in tool selection (`pi --tools bash` or `"defaultTools": ["bash"]` in `settings.json`) whenever you want the original bash-only Freehand harness.
 
 ---
 
@@ -101,7 +98,7 @@ flowchart TD
 
 Pi’s session file (`ctx.sessionManager.getSessionFile()`) is an append-only tree (`id` / `parentId`) loaded into memory by `SessionManager`. Direct external mutation of that file is unsupported and would corrupt TUI history, branching, and cost accounting.
 
-Instead, `pi-freehand` maintains a **session-scoped sidecar `transcript.json`** materialized from `ctx.sessionManager.buildSessionProjection()` and commits validated model edits back into Pi via **native `ContextEditEntry` drafts** at `turn_end`.
+Instead, `pi-freehand-memory` maintains a **session-scoped sidecar `transcript.json`** materialized from `ctx.sessionManager.buildSessionProjection()` and commits validated model edits back into Pi via **native `ContextEditEntry` drafts** at `turn_end`.
 
 ---
 
@@ -137,7 +134,7 @@ Pi 1.5.2 includes first-class primitives that map almost 1-to-1 onto Freehand:
 
 ### What `ContextEditEntry` Cannot Do (Intentional Scope Boundary)
 
-`ContextEditEntry` cannot reorder entries or insert brand-new arbitrary-role messages in the middle of history. By design, `pi-freehand`’s `transcript.json` contract reflects this cleanly:
+`ContextEditEntry` cannot reorder entries or insert brand-new arbitrary-role messages in the middle of history. By design, `pi-freehand-memory`’s `transcript.json` contract reflects this cleanly:
 - **Delete** any entry from `entries[]` to omit it from future model context.
 - **Edit** any editable entry’s `content` in place to truncate, compress, or summarize it (keeping its `id` unchanged).
 - **Collapse a span** by writing the summary into one entry’s `content` and deleting the other entries in that span.
@@ -148,17 +145,17 @@ Pi 1.5.2 includes first-class primitives that map almost 1-to-1 onto Freehand:
 
 ## 5. Lifecycle & Data Flow
 
-Exact hook order in Pi 1.5.2 and what `pi-freehand` does at each stage:
+Exact hook order in Pi 1.5.2 and what `pi-freehand-memory` does at each stage:
 
-| Hook | Responsibility in `pi-freehand` |
+| Hook | Responsibility in `pi-freehand-memory` |
 |---|---|
-| Factory `(pi)` | Register flags (`--freehand-bash-only`, `--freehand-overflow`, `--freehand-off`), commands (`/freehand`), and event handlers. **Do not** start timers, watchers, or create files in the factory (per Pi’s lifecycle rules). |
-| `session_start` | Initialize session state (`sessionId`, sidecar directory, turn counter, start timestamp, active mode). Apply `pi.setActiveTools(["bash"])` if bash-only mode is enabled. Materialize initial `transcript.json` + `transcript.last_good.json` from `ctx.sessionManager.buildSessionProjection()`. Update footer status (`ctx.ui.setStatus`). |
+| Factory `(pi)` | Register flags (`--freehand-overflow`, `--freehand-off`), commands (`/freehand`), and event handlers. **Do not** start timers, watchers, or create files in the factory (per Pi’s lifecycle rules). |
+| `session_start` | Initialize session state (`sessionId`, sidecar directory, turn counter, start timestamp). Materialize initial `transcript.json` + `transcript.last_good.json` from `ctx.sessionManager.buildSessionProjection()`. Update footer status (`ctx.ui.setStatus`). |
 | `before_agent_start` | Mutate `event.systemPromptOptions.sections["freehand"]` (preferred over returning `systemPrompt` so Pi diffs/caches sections cleanly). Never put changing counters/timestamps here. If `transcript.json` was edited externally while idle (e.g., via `!` `user_bash` or user editor), record a pending-edit flag so it is reconciled cleanly (see [External Edits While Idle](#external-edits-while-idle)). |
 | `turn_start` | Materialize the latest `ctx.sessionManager.buildSessionProjection()` to `transcript.json` + `transcript.last_good.json` (atomic write) **only if the projection changed** since the last write. Record `snapshotEntries`, `snapshotHash`, and reset per-turn tool batch tracking. |
 | `message_end` | When `event.message.role === "assistant"`, record expected `toolCallCount` for the turn (number of `toolCall` blocks) so `tool_result` knows which result is the last one in a parallel batch. |
 | `tool_result` | Track completed tool count for the current turn. On the **final** tool result of the turn (or every `bash` result if sequential), append the one-line resource meter to `content` while **preserving `event.structuredContent`** (omitting `structuredContent` when returning `content` causes Pi to drop it!). |
-| `turn_end` | 1. Only inspect `transcript.json` if `event.outcome === "completed"` and `event.toolResults.length > 0` (the model could only have edited the file if a tool ran).<br>2. Compare current file hash against `snapshotHash`. If unchanged, do nothing.<br>3. Parse & validate edited `transcript.json` against `snapshotEntries` + provider invariants.<br>4. **If valid:** Diff against `snapshotEntries`, build `ContextEditEntryDraft[]`, update `transcript.last_good.json`, append an audit `CustomEntryDraft` (`customType: "pi-freehand:edit"`), and return `{ entries: [...event.entries, ...drafts] }`.<br>5. **If invalid:** Restore `transcript.last_good.json` → `transcript.json`, and return a `CustomMessageEntryDraft` (`display: false`) explaining the exact validation failure so the model can fix its edit on the next turn. |
+| `turn_end` | 1. Only inspect `transcript.json` if `event.outcome === "completed"` and `event.toolResults.length > 0` (the model could only have edited the file if a tool ran).<br>2. Compare current file hash against `snapshotHash`. If unchanged, do nothing.<br>3. Parse & validate edited `transcript.json` against `snapshotEntries` + provider invariants.<br>4. **If valid:** Diff against `snapshotEntries`, build `ContextEditEntryDraft[]`, update `transcript.last_good.json`, append an audit `CustomEntryDraft` (`customType: "pi-freehand-memory:edit"`), and return `{ entries: [...event.entries, ...drafts] }`.<br>5. **If invalid:** Restore `transcript.last_good.json` → `transcript.json`, and return a `CustomMessageEntryDraft` (`display: false`) explaining the exact validation failure so the model can fix its edit on the next turn. |
 | `session_before_compact` | Enforce Freehand compaction policy (cancel `"threshold"` compactions; handle `"manual"` and `"overflow"` per config). |
 | `session_tree` | Re-materialize `transcript.json` + `transcript.last_good.json` from the new branch’s `buildSessionProjection()` and refresh footer status. |
 | `session_shutdown` | Clean up in-memory state. Remove ephemeral sidecar directory **only** if the session was ephemeral (`ctx.sessionManager.getSessionFile() === undefined`); otherwise keep or leave clean for `--resume` (it will always be re-materialized from `buildSessionProjection()` on resume). |
@@ -186,8 +183,8 @@ Never place `transcript.json` inside the project working directory (it risks pol
   ```
 - **Ephemeral sessions (`--no-session`):**
   ```text
-  <os.tmpdir()>/pi-freehand-<sessionId>/transcript.json
-  <os.tmpdir()>/pi-freehand-<sessionId>/transcript.last_good.json
+  <os.tmpdir()>/pi-freehand-memory-<sessionId>/transcript.json
+  <os.tmpdir()>/pi-freehand-memory-<sessionId>/transcript.last_good.json
   ```
 - Create directories with mode `0o700` and files with mode `0o600` (transcripts can contain secrets, source code, and command output).
 - Always write **atomically**: write to `transcript.json.tmp.<pid>` and `fs.renameSync()` into place so the model or external tools never observe half-written JSON.
@@ -313,7 +310,7 @@ Reject the entire edit and restore `transcript.last_good.json` if any of these f
 
 ## 8. Cross-Provider Wire & Caching Invariants
 
-`pi-freehand` does **not** tailor prompts, thresholds, or editing strategies to any specific model. Instead, it upholds the **strictest common wire-protocol invariants** across Pi’s provider adapters (`@earendil-works/pi-ai` `1.5.2`) so the same extension works seamlessly whether you run Anthropic, OpenAI, Google, or local models:
+`pi-freehand-memory` does **not** tailor prompts, thresholds, or editing strategies to any specific model. Instead, it upholds the **strictest common wire-protocol invariants** across Pi’s provider adapters (`@earendil-works/pi-ai` `1.5.2`) so the same extension works seamlessly whether you run Anthropic, OpenAI, Google, or local models:
 
 ### 1. Prefix Prompt Caching — Never Bust Cache on Non-Edit Turns
 
@@ -333,7 +330,7 @@ Providers that continue from previous server-side state (e.g., Pi’s `anthropic
 
 - **Thinking / reasoning signatures:** Untouched assistant entries emit no `context_edit`, keeping `thinkingSignature`, `redacted` thinking blocks, `providerThinkingLevel`, and `thinkingLevel` intact. Edited assistant entries drop stale `thinking` blocks cleanly so no provider rejects a mismatched signature.
 - **Tool & text signatures:** When selectively editing an assistant entry, preserve opaque provider metadata (`thoughtSignature`, `namespace`, `textSignature`) on untouched `toolCall` / `text` blocks matched by ID.
-- **Cross-model mid-session switching:** Pi’s `transformMessages()` already drops incompatible reasoning blocks and normalizes tool call IDs when switching models mid-session; `pi-freehand` stays completely transparent to `/model` switches.
+- **Cross-model mid-session switching:** Pi’s `transformMessages()` already drops incompatible reasoning blocks and normalizes tool call IDs when switching models mid-session; `pi-freehand-memory` stays completely transparent to `/model` switches.
 
 ### 4. Error Tool Results With Images
 
@@ -394,7 +391,7 @@ Inject a **static** XML-tagged section in `before_agent_start` via `event.system
 
 ```typescript
 pi.on("before_agent_start", async (event, ctx) => {
-  event.systemPromptOptions.sections["freehand"] = buildFreehandPromptSection(transcriptPath, mode);
+  event.systemPromptOptions.sections["freehand"] = buildFreehandPromptSection(transcriptPath);
 });
 ```
 
@@ -428,7 +425,7 @@ Set in `~/.pi/agent/settings.json` or `<project>/.pi/settings.json`:
 
 ### Runtime Hook (`session_before_compact`)
 
-Even if the user forgets to flip `compaction.enabled` in `settings.json`, `pi-freehand` enforces the policy via `session_before_compact`:
+Even if the user forgets to flip `compaction.enabled` in `settings.json`, `pi-freehand-memory` enforces the policy via `session_before_compact`:
 
 | `event.reason` | Default Behavior (`--freehand-overflow=strict`) | With `--freehand-overflow=fallback` |
 |---|---|---|
@@ -444,13 +441,13 @@ Listen to `session_compact` as well: if a manual or fallback compaction ever com
 
 Because every committed edit is stored as a standard Pi `ContextEditEntry` on the session tree:
 
-| Operation | What Pi Does | What `pi-freehand` Must Do |
+| Operation | What Pi Does | What `pi-freehand-memory` Must Do |
 |---|---|---|
 | `--resume` / `/resume` | Emits `session_shutdown` (old) → reloads runtime → emits `session_start` (`reason: "resume"`) | Re-materialize `transcript.json` from `ctx.sessionManager.buildSessionProjection()` (automatically reflects all prior `context_edit`s!). |
 | `/fork` / `/clone` | Emits `session_shutdown` → creates new session file with new `sessionId` → emits `session_start` (`reason: "fork"`) | Creates a fresh sidecar path keyed by the new `sessionId` and materializes from the forked branch projection. Old session’s sidecar is untouched. |
 | `/tree` | Moves leaf pointer in-place and emits `session_tree` (does **not** reload runtime) | In `session_tree`, immediately re-materialize `transcript.json` + `transcript.last_good.json` from the new leaf’s `buildSessionProjection()` and refresh footer status. |
 | `/new` | Emits `session_shutdown` → `session_start` (`reason: "new"`) | Fresh `sessionId`, fresh empty `transcript.json`, reset turn/elapsed counters. |
-| `/reload` | Emits `session_shutdown` (`reason: "reload"`) → `session_start` (`reason: "reload"`) | Re-materialize from `buildSessionProjection()`, restore mode from latest `CustomEntry` (`pi-freehand:config`) if persisted. |
+| `/reload` | Emits `session_shutdown` (`reason: "reload"`) → `session_start` (`reason: "reload"`) | Re-materialize `transcript.json` from `buildSessionProjection()`. |
 
 ---
 
@@ -460,36 +457,50 @@ Because every committed edit is stored as a standard Pi `ContextEditEntry` on th
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--freehand-bash-only` | `boolean` | `false` | Restrict active tools to `["bash"]` on startup |
 | `--freehand-overflow` | `string` | `"strict"` | Overflow policy: `"strict"` or `"fallback"` |
-| `--freehand-off` | `boolean` | `false` | Disable `pi-freehand` hooks for this run |
+| `--freehand-off` | `boolean` | `false` | Disable `pi-freehand-memory` hooks for this run |
 
 ### Slash Commands (`pi.registerCommand("freehand", ...)`)
 
 | Command | Behavior |
 |---|---|
-| `/freehand` or `/freehand status` | Show mode, transcript path, raw vs. projected entry/token counts, number of active `context_edit`s on current branch, cache hit rate, and overflow policy. |
+| `/freehand` or `/freehand status` | Show overflow policy, transcript path, raw vs. projected entry/token counts, number of active `context_edit`s on current branch, and cache hit rate. |
 | `/freehand path` | Print/notify the exact absolute path to `transcript.json`. |
-| `/freehand mode <memory-only\|freehand>` | Switch tool loadout dynamically (`pi.setActiveTools`), persist via `pi.appendEntry("pi-freehand:config", { mode })`, and update status bar. |
 | `/freehand sync` | Force re-materialize `transcript.json` from `ctx.sessionManager.buildSessionProjection()`. |
 | `/freehand diff` | Summarize active `context_edit` entries on the current branch (omitted count, edited count, estimated tokens saved). |
-| `/freehand undo` | Restore all entries modified in the last `pi-freehand:edit` batch (by recording a follow-up restoration edit on the next turn or via `sendMessage` / `turn_end` boundary). |
+| `/freehand undo` | Restore all entries modified in the last `pi-freehand-memory:edit` batch (staged immediately via `context` and persisted as `ContextEditEntryDraft`s at `turn_end`). |
 
 ### UI Integration (Mode-Safe)
 
 - Always guard UI calls with `if (ctx.hasUI)` (and `if (ctx.mode === "tui")` for any custom TUI components) so `-p` (print), `--mode json`, and `--mode rpc` work cleanly without crashing.
 - Footer status key `"freehand"` via `ctx.ui.setStatus("freehand", ...)`:
-  - Example: `freehand: 48k/1M (4.8%) · 3 edits` (or `freehand[bash]: ...` in bash-only mode).
+  - Example: `freehand: 48k/1M (4.8%) · 3 edits`.
 
 ---
 
-## 14. Proposed Repository Layout
+## 14. Repository Layout & Quick Install
+
+### Try or Install Locally
+
+```bash
+# Try for a single run (uses your configured Pi tools)
+pi -e ./src/index.ts
+
+# Compose with Pi's native --tools flag for a pure bash-only Freehand harness
+pi --tools bash -e ./src/index.ts
+
+# Install permanently from this repo (or via git)
+pi install .
+pi install git:github.com/shovon/pi-freehand-memory
+```
+
+### Layout
 
 ```text
-pi-freehand/
+pi-freehand-memory/
 ├── package.json                 # Pi package manifest ("pi": { "extensions": ["./src/index.ts"] }, peerDependencies)
-├── tsconfig.json                # TypeScript strict type-checking against Pi 1.5.2 types
-├── README.md                    # This design & reference specification
+├── tsconfig.json                # TypeScript strict config (erasableSyntaxOnly, zero runtime deps)
+├── README.md                    # Design & implementation reference
 ├── CHANGELOG.md                 # Semver changelog (surfaced by Pi on package updates)
 ├── src/
 │   ├── index.ts                 # Extension factory: registers flags, commands, and lifecycle hooks
@@ -497,23 +508,24 @@ pi-freehand/
 │   ├── paths.ts                 # Sidecar directory/path resolution, 0600 atomic writes, cleanup
 │   ├── serializer.ts            # SessionProjection → TranscriptFile (image_ref, estTokens, stripping thinking)
 │   ├── validator.ts             # Strict schema, order, role, image_ref, and toolCall/toolResult pairing validator
-│   ├── diff.ts                  # Snapshot vs. edited TranscriptFile → ContextEditEntryDraft[] + stats
+│   ├── diff.ts                  # Snapshot vs. edited TranscriptFile → ContextEditEntryDraft[] + undo builder
 │   ├── meter.ts                 # Token/cost/cache/elapsed aggregation and meter formatting
 │   ├── prompt.ts                # Static Freehand system prompt section builder
 │   └── commands.ts              # /freehand subcommands and footer status formatting
 └── test/
-    ├── serializer.test.ts       # Projection serialization, image_ref round-trip, thinking handling
-    ├── validator.test.ts        # All invalid edit cases + Anthropic pairing & first-message rules
-    ├── diff.test.ts             # Unchanged/omit/edit diffing + metadata/image rehydration
-    ├── meter.test.ts            # Usage/cost/cache math, reasoning non-double-count, null token fallback
-    └── session-integration.test.ts # End-to-end tests with SessionManager.inMemory() + buildSessionProjection()
+    ├── serializer.test.ts          # Projection serialization, image_ref round-trip, thinking handling
+    ├── validator.test.ts           # Invalid edit cases + cross-provider pairing & leading-user rules
+    ├── diff.test.ts                # Unchanged/omit/edit diffing, signature/image rehydration, undo
+    ├── meter.test.ts               # Usage/cost/cache math, reasoning non-double-count, ~estimated fallback
+    ├── extension-lifecycle.test.ts # Full mock ExtensionAPI lifecycle, parallel tool batching, rollback
+    └── session-integration.test.ts # End-to-end tests with real Pi SessionManager.inMemory()
 ```
 
 ---
 
 ## 15. Testing & Verification Plan
 
-### Automated Tests (`vitest`)
+### Automated Tests (`npm test` — Node native `node --test`, zero `node_modules` required)
 
 1. **Serializer (`serializer.test.ts`):**
    - `user`, `assistant` (with `text`, `thinking`, `redacted`, `toolCall`), `toolResult` (with `text`, `image`), `custom`, `bashExecution`, `branchSummary`, `compactionSummary`.
@@ -530,12 +542,15 @@ pi-freehand/
    - Omitted entry produces `{ type: "context_edit", targetId, replacement: null }`.
    - Edited `toolResult` string normalizes cleanly to `[{ type: "text", text }]`.
    - Edited `assistant` entry drops stale `thinking` blocks and preserves `thoughtSignature`/`namespace` on unchanged `toolCall`s.
+   - `buildUndoDraftsFromBranch()` restores prior edits or raw original entries.
 4. **Meter (`meter.test.ts`):**
    - Sums assistant `usage`, `ToolResultMessage.usage`, and `UsageEntry` (`cache_warm`).
    - Verifies `usage.reasoning` is **not** double-counted on top of `usage.output`.
-   - Verifies `ctx.getContextUsage().tokens === null` falls back to `~estimateProjectedContextTokens`.
-5. **Pi Session Integration (`session-integration.test.ts`):**
-   - Uses `SessionManager.inMemory()`, `appendMessage()`, `appendContextEdit()`, `buildSessionProjection()`, and `estimateProjectedContextTokens()` directly from `@earendil-works/pi-coding-agent` to verify round-trip edits, `/tree` time-travel restoration, and token reduction.
+   - Verifies `ctx.getContextUsage().tokens === null` falls back to `~estimateProjectionTokens`.
+5. **Extension Lifecycle (`extension-lifecycle.test.ts`):**
+   - Drives the full `piFreehandExtension` factory through `session_start`, `before_agent_start`, `turn_start`, parallel `tool_result` batching (preserving `structuredContent`), `turn_end` commit & corruption rollback, `session_before_compact` policies, and ephemeral `session_shutdown` cleanup.
+6. **Pi Session Integration (`session-integration.test.ts`):**
+   - Uses `SessionManager.inMemory()`, `appendMessage()`, `appendContextEdit()`, and `buildSessionProjection()` directly from the installed `@earendil-works/pi-coding-agent` runtime to verify round-trip edits, `/tree` time-travel restoration, thinking-block preservation on untouched turns, and undo.
 
 ### Manual Live Verification Checklist
 
@@ -558,6 +573,6 @@ Run with `pi -e ./src/index.ts` (e.g., against your default model, Claude Opus 5
 2. **Phase 2 — Extension Wiring:**
    - Implement `src/prompt.ts` and `src/index.ts` connecting `session_start`, `before_agent_start`, `turn_start`, `message_end`, `tool_result`, `turn_end`, `context` (idle external-edit bridge only), `session_before_compact`, `session_compact`, `session_tree`, and `session_shutdown`.
 3. **Phase 3 — Daily-Driver Polish:**
-   - Implement `src/commands.ts` (`/freehand status|path|mode|sync|diff|undo`), CLI flags, and footer status widget.
+   - Implement `src/commands.ts` (`/freehand status|path|sync|diff|undo`), CLI flags, and footer status widget.
 4. **Phase 4 — Live Validation:**
    - Execute the full manual verification checklist above against local Pi `1.5.2` (starting with Claude Opus 5.5), verify prompt-cache behavior and recovery flows in real sessions, and lock in `CHANGELOG.md`.
