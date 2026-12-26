@@ -1,8 +1,8 @@
 # pi-freehand
 
-A **daily-driver quality** Pi extension that replicates [Freehand](https://github.com/microsoft/FreeHand)’s self-managed memory model inside [Pi](https://github.com/earendil-works/pi) (`@earendil-works/pi-coding-agent` `>= 1.5.2`), tuned for **Claude Opus 5.5** (`anthropic-messages`).
+A **daily-driver quality**, **model-agnostic** Pi extension that replicates [Freehand](https://github.com/microsoft/FreeHand)’s self-managed memory model inside [Pi](https://github.com/earendil-works/pi) (`@earendil-works/pi-coding-agent` `>= 1.5.2`).
 
-Instead of running automatic threshold-based LLM compaction, `pi-freehand` gives the model direct read/write ownership over a live `transcript.json` file via `bash`, paired with a per-turn resource meter and strict validation/rollback safeguards.
+Following Freehand’s core thesis (*“The Bitter Lesson Comes to Agent Harnesses”*), `pi-freehand` avoids model-specific heuristics, prompt scaffolding, or automatic threshold-based compaction. Instead, it gives *any* frontier model direct read/write ownership over a live `transcript.json` file via `bash`, paired with a per-turn resource meter and provider-safe validation/rollback safeguards.
 
 > **Purpose of this README:** This document is the complete technical specification and implementation reference for `pi-freehand`. Any agent or engineer implementing or modifying the extension should cross-reference the contracts, invariants, and Pi 1.5.2 APIs documented here.
 
@@ -17,7 +17,7 @@ Instead of running automatic threshold-based LLM compaction, `pi-freehand` gives
 5. [Lifecycle & Data Flow](#5-lifecycle--data-flow)
 6. [`transcript.json` Format & Storage](#6-transcriptjson-format--storage)
 7. [Diff Engine & Validation Rules](#7-diff-engine--validation-rules)
-8. [Claude Opus 5.5 (`anthropic-messages`) Invariants](#8-claude-opus-55-anthropic-messages-invariants)
+8. [Cross-Provider Wire & Caching Invariants](#8-cross-provider-wire--caching-invariants)
 9. [The Resource Meter](#9-the-resource-meter)
 10. [System Prompt Integration](#10-system-prompt-integration)
 11. [Compaction, Overflow & Recovery Policy](#11-compaction-overflow--recovery-policy)
@@ -54,7 +54,7 @@ Freehand (*"The Bitter Lesson Comes to Agent Harnesses"*) replaces automatic fix
 Verified against the locally installed Pi runtime:
 
 - **Pi CLI:** `1.5.2` (`/Users/shovon/.local/bin/pi` → `/Users/shovon/.pi/agent/install/releases/1.5.2/`)
-- **Default Model:** Claude Opus 5.5 (`anthropic` / `anthropic-messages`)
+- **Model Support:** Model-agnostic across all Pi providers (`anthropic-messages`, `openai-responses`, `openai-completions`, `google-generative-ai`, `google-vertex`, `bedrock-converse-stream`, etc.). Primary local verification target: Claude Opus 5.5.
 - **Node.js:** `>= 22.19.0`
 - **Pi Package Dependency Contract** (from Pi’s `docs/packages.md`):
   - Host-provided packages **MUST** be declared in `peerDependencies` with `"*"` and **NEVER** in `dependencies` (physical copies can bypass Pi’s jiti ESM module mapping and duplicate registries):
@@ -82,7 +82,7 @@ flowchart TD
     Valid{"Valid edit?"}
     Commit["Return ContextEditEntryDraft[]\n(persisted append-only on active branch)"]
     Revert["Restore transcript.last_good.json\n+ append CustomMessageEntryDraft error feedback"]
-    LLM["Next LLM Request\n(Anthropic prompt cache + Message Threads)"]
+    LLM["Next LLM Request\n(provider prompt cache + continuation state)"]
 
     SM --> Proj
     Proj --> Sync
@@ -194,7 +194,7 @@ Never place `transcript.json` inside the project working directory (it risks pol
 
 ### Editable Schema
 
-The file must be easy for Claude Opus 5.5 to parse and mutate cleanly with a 5-line `python3` or `jq` script while preventing accidental corruption of opaque provider fields.
+The file must be easy for any frontier model to parse and mutate cleanly with a 5-line `python3` or `jq` script while preventing accidental corruption of opaque provider fields.
 
 ```typescript
 export interface TranscriptFile {
@@ -253,10 +253,10 @@ export type EditableContentBlock =
    - Materialize each `ImageContent` block as `{ "type": "image_ref", "ref": "<entryId>:<blockIndex>", "mimeType": "...", "bytes": 123456 }`.
    - On reload, if the model keeps that `image_ref` object, transparently rehydrate the original `ImageContent` from the pre-turn snapshot.
    - If the model deletes the `image_ref` object (or replaces it with a text description like `"[screenshot showed 404 modal]"`), the image is cleanly pruned!
-2. **Thinking Blocks (`ThinkingContent`):**
-   - Anthropic thinking blocks carry opaque cryptographic `thinkingSignature` values (and `redacted` payloads). Editing a thinking block invalidates its signature and triggers an Anthropic 400 error.
+2. **Thinking / Reasoning Blocks (`ThinkingContent`):**
+   - Reasoning blocks across providers carry opaque cryptographic/replay signatures (`thinkingSignature`, `redacted` payloads on Anthropic; encrypted reasoning on OpenAI Responses; thought signatures on Gemini). Editing a thinking block invalidates its signature and triggers provider HTTP 400 errors.
    - Therefore, `thinking` blocks are **not** serialized into `transcript.json`’s `content` array (optional read-only metadata `hasThinking?: boolean` may be shown).
-   - If an assistant entry is **unchanged** in `transcript.json`, we emit **no `context_edit`** — its original `thinking` blocks and `thinkingSignature` remain 100% intact in Pi’s projection.
+   - If an assistant entry is **unchanged** in `transcript.json`, we emit **no `context_edit`** — its original `thinking` blocks and signatures remain 100% intact in Pi’s projection.
    - If an assistant entry **is edited**, the emitted `context_edit` replacement contains only the edited `text` and intact `toolCall` blocks (dropping stale `thinking` blocks cleanly).
 
 ---
@@ -298,56 +298,50 @@ Reject the entire edit and restore `transcript.last_good.json` if any of these f
    - `toolResult`: `string` or non-empty array of `{ type: "text", text: string }` / valid `{ type: "image_ref", ref }`.
    - `assistant`: non-empty array of `{ type: "text", text: string }` and/or `{ type: "toolCall", id: string, name: string, arguments: object }` (or non-empty string if it had no remaining paired tool calls). Empty assistant messages (0 blocks or only whitespace text with no tool calls) are rejected unless the entry is omitted completely.
    - Every `image_ref.ref` must match a real image block from the snapshot.
-5. **Tool Call ↔ Tool Result Pairing Integrity (Critical for Anthropic!):**
+5. **Tool Call ↔ Tool Result Pairing Integrity (Required Across All Providers):**
    - **No orphaned `toolResult`:** Every remaining `toolResult` entry’s `toolCallId` MUST exist in an immediately preceding remaining `assistant` entry’s `toolCall` blocks (allowing multiple consecutive `toolResult` entries for the same assistant turn).
    - **No dangling `toolCall`:** Every `toolCall.id` remaining in an `assistant` entry MUST have its matching `toolResult` entry still present (unless the `toolCall` block itself was also removed from that assistant entry).
    - **Immutable `toolCall.id` / `toolCall.name`:** Reject edits that mutate a retained `toolCall`’s `id` or `name` (only removing the `toolCall` along with its `toolResult`, or pruning `toolResult.content`, is allowed).
    - **Clear remediation hint in error messages:** e.g.:
-     > `Validation failed: toolResult entry "e4f5a6b7" (toolCallId "toolu_01...") is orphaned because its parent assistant entry "a1b2c3d4" was removed. Delete both the assistant entry and all of its toolResult entries, or keep the assistant entry and shorten the toolResult content instead.`
-6. **Minimum Viable Transcript:**
-   - Do not reject an empty `entries: []` outright *if* the current turn itself (the `bash` turn that cleared history) still has valid entries — **wait:** actually, Anthropic requires the conversation to begin with a `user` message!
-   - **Anthropic First-Message Rule:** Ensure the resulting post-edit projected context (including the current turn) starts with a `user`-role message (remember Pi converts `custom` and `compactionSummary` messages to `user` role on the wire). If omitting entries would leave an `assistant` message as the very first message in the conversation, reject with: *"The first remaining entry in the transcript must be a `user` (or `custom`) message."*
+     > `Validation failed: toolResult entry "e4f5a6b7" (toolCallId "call_01...") is orphaned because its parent assistant entry "a1b2c3d4" was removed. Delete both the assistant entry and all of its toolResult entries, or keep the assistant entry and shorten the toolResult content instead.`
+6. **Leading Message Rule:**
+   - Strict providers (Anthropic, Google) require conversations to begin with a `user`-role message (Pi converts `custom` and `compactionSummary` messages to `user` role on the wire). If omitting entries would leave an `assistant` message as the very first entry in the resulting projected context, reject with: *"The first remaining entry in the transcript must be a `user` (or `custom`) message."*
 7. **Text Signature Preservation (when editing selectively):**
    - For untouched blocks within an edited assistant entry (e.g., an unchanged `toolCall`), preserve any provider metadata (`thoughtSignature`, `namespace`, `textSignature`) from the original block when matching by `toolCall.id`.
 
 ---
 
-## 8. Claude Opus 5.5 (`anthropic-messages`) Invariants
+## 8. Cross-Provider Wire & Caching Invariants
 
-Verified directly from `@earendil-works/pi-ai/dist/api/anthropic-messages.js` in Pi 1.5.2:
+`pi-freehand` does **not** tailor prompts, thresholds, or editing strategies to any specific model. Instead, it upholds the **strictest common wire-protocol invariants** across Pi’s provider adapters (`@earendil-works/pi-ai` `1.5.2`) so the same extension works seamlessly whether you run Anthropic, OpenAI, Google, or local models:
 
-### 1. Prompt Caching (`cache_control`) — Do Not Bust Cache on Non-Edit Turns
+### 1. Prefix Prompt Caching — Never Bust Cache on Non-Edit Turns
 
-Pi places `cache_control: { type: "ephemeral", ttl? }` on:
-1. The system prompt blocks.
-2. The last tool definition.
-3. The **last `user` or `system` message** in `params.messages`.
+All major providers (Anthropic `cache_control`, OpenAI automatic prefix caching, Google implicit/explicit caching) depend on an **immutable message prefix**:
 
-**Invariants `pi-freehand` MUST uphold:**
-- **Never put dynamic counters (turn number, tokens, elapsed time) into the system prompt.** The `freehand` system prompt section must be 100% static for the entire session (only containing the static file path and editing rules).
-- **Never ephemerally inject and later remove the meter in `context`.** Removing a previous turn’s meter mutates an earlier message and causes a **100% cache miss on every turn**. Instead, persist the meter once on the turn’s final `tool_result` (via `tool_result` hook) so it stays immutable in the prefix until the model itself prunes old turns.
+- **Never put dynamic counters (turn number, tokens, elapsed time) into the system prompt.** The `freehand` system prompt section must remain 100% static for the entire session (only containing the static file path and editing rules).
+- **Never ephemerally inject and later strip the meter in `context`.** Removing a previous turn’s meter mutates an earlier message and causes a **100% prefix cache miss on every turn**. Instead, persist the meter once on the turn’s final `tool_result` (via the `tool_result` hook) so it stays immutable in the prefix until the model itself prunes old turns.
 - **Never emit no-op `context_edit` entries.** Only emit `context_edit` when `transcript.json` actually changed.
 
-### 2. Anthropic Message Threads (`message-threads-2026-08-12`)
+### 2. Server-Side Continuation State (Anthropic Message Threads & OpenAI WebSocket/Responses)
 
-On direct `api.anthropic.com`, Pi 1.5.2 sends `{ thread: { type: "continue", previous_message_id } }` whenever `hashThreadPrefix(model, params, params.messages.slice(0, state.prefixCount))` matches the previous request:
-- On **non-edit turns**, keeping prior messages immutable preserves both Message Threads and KV prompt cache.
-- On **edit turns**, the edited prefix intentionally changes `hashThreadPrefix`, so Pi automatically starts a new thread (`thread: { type: "create" }`) with the compacted transcript. No special thread-reset code is needed in the extension.
+Providers that continue from previous server-side state (e.g., Pi’s `anthropic-messages` Message Threads beta via `hashThreadPrefix`, or OpenAI Codex WebSocket continuations) hash the sent message prefix and only send incremental deltas when the prefix is unchanged:
+- On **non-edit turns**, keeping prior messages immutable preserves both server-side continuation and KV prompt caches.
+- On **edit turns**, the edited prefix intentionally changes the prefix hash, so Pi’s provider adapters automatically fall back to sending the full rewritten transcript (e.g., starting a new Anthropic thread with `thread: { type: "create" }`). No provider-specific reset code is needed in the extension.
 
-### 3. Adaptive Thinking & Effort Markers
+### 3. Opaque Reasoning / Thinking & Tool Metadata
 
-Claude Opus 5.5 uses adaptive thinking (`type: "adaptive"`, `block_binding: { prefix_mismatch_behavior: "drop_block" }`) and may use mid-conversation effort markers (`supportsMidConvoEffort`).
-- Pi attaches `providerThinkingLevel` to assistant messages and injects effort markers before them.
-- `ContextEditEntry` preserves all `AssistantMessage` metadata (`provider`, `api`, `model`, `providerThinkingLevel`, `thinkingLevel`, `usage`, `stopReason`) while replacing only `content` — keeping effort tracking intact.
-- Dropping `thinking` blocks from *edited* assistant entries (while leaving *unedited* assistant entries completely untouched) prevents invalid `thinkingSignature` 400 errors.
+- **Thinking / reasoning signatures:** Untouched assistant entries emit no `context_edit`, keeping `thinkingSignature`, `redacted` thinking blocks, `providerThinkingLevel`, and `thinkingLevel` intact. Edited assistant entries drop stale `thinking` blocks cleanly so no provider rejects a mismatched signature.
+- **Tool & text signatures:** When selectively editing an assistant entry, preserve opaque provider metadata (`thoughtSignature`, `namespace`, `textSignature`) on untouched `toolCall` / `text` blocks matched by ID.
+- **Cross-model mid-session switching:** Pi’s `transformMessages()` already drops incompatible reasoning blocks and normalizes tool call IDs when switching models mid-session; `pi-freehand` stays completely transparent to `/model` switches.
 
 ### 4. Error Tool Results With Images
 
-Anthropic rejects images inside `is_error: true` tool results. Pi’s `splitErrorToolResultImages()` already handles this on the wire, and `image_ref` prevents models from accidentally corrupting base64 payloads.
+Some providers (Anthropic, Claude on Bedrock) reject images inside `is_error: true` tool results. Pi’s `splitErrorToolResultImages()` already handles this on the wire, and `image_ref` keeps `transcript.json` compact and corruption-free across all providers.
 
 ### 5. Pi’s Idle Cache Warmer (`cacheWarming: "idle"`)
 
-Pi 1.5.2 warms Anthropic caches during idle gaps and records those refreshes as `UsageEntry` (`kind: "cache_warm"`). These do not enter LLM context, but **do** contribute to session dollar cost — include `UsageEntry` rows when summing cumulative session cost in the meter so it matches `/session`.
+Pi 1.5.2 warms eligible provider prompt caches during idle gaps and records those refreshes as `UsageEntry` (`kind: "cache_warm"`). These do not enter LLM context, but **do** contribute to session dollar cost — include `UsageEntry` rows when summing cumulative session cost in the meter so it matches `/session`.
 
 ---
 
@@ -543,14 +537,14 @@ pi-freehand/
 5. **Pi Session Integration (`session-integration.test.ts`):**
    - Uses `SessionManager.inMemory()`, `appendMessage()`, `appendContextEdit()`, `buildSessionProjection()`, and `estimateProjectedContextTokens()` directly from `@earendil-works/pi-coding-agent` to verify round-trip edits, `/tree` time-travel restoration, and token reduction.
 
-### Manual Live Verification Checklist (Claude Opus 5.5)
+### Manual Live Verification Checklist
 
-Run with `pi -e ./src/index.ts` and `"showCacheMissNotices": true` in `~/.pi/agent/settings.json`:
+Run with `pi -e ./src/index.ts` (e.g., against your default model, Claude Opus 5.5, plus optionally a second provider like OpenAI/Google) with `"showCacheMissNotices": true` in `~/.pi/agent/settings.json`:
 
-- [ ] **Cache stability:** Run 5 normal turns *without* editing `transcript.json`; verify high Anthropic `cacheRead` hit rate and zero unexpected cache-miss notices.
-- [ ] **Tool result pruning:** Generate a large stdout output via `bash`, instruct Opus 5.5 to trim that `toolResult` in `transcript.json` via `bash`, verify next turn’s context tokens drop and TUI scrollback still shows the original output.
-- [ ] **Full turn pruning:** Have Opus 5.5 remove an earlier exploration turn (`assistant` + all paired `toolResult`s) from `transcript.json`; verify Anthropic accepts the next request with HTTP 200 (new Message Thread created cleanly).
-- [ ] **Corruption rollback:** Force Opus 5.5 (or a shell command) to write broken JSON and an orphaned `toolResult` into `transcript.json`; verify automatic rollback from `transcript.last_good.json`, zero crash, and clear error feedback on the next turn.
+- [ ] **Cache stability:** Run 5 normal turns *without* editing `transcript.json`; verify high `cacheRead` hit rate and zero unexpected cache-miss notices.
+- [ ] **Tool result pruning:** Generate a large stdout output via `bash`, instruct the model to trim that `toolResult` in `transcript.json` via `bash`, verify next turn’s context tokens drop and TUI scrollback still shows the original output.
+- [ ] **Full turn pruning:** Have the model remove an earlier exploration turn (`assistant` + all paired `toolResult`s) from `transcript.json`; verify the provider accepts the next request with HTTP 200.
+- [ ] **Corruption rollback:** Force a broken JSON write and an orphaned `toolResult` into `transcript.json`; verify automatic rollback from `transcript.last_good.json`, zero crash, and clear error feedback on the next turn.
 - [ ] **Branching & resume:** Run `/tree` to jump before an edit (verify `transcript.json` restores original entries), then `--resume` (verify edits persist across restarts).
 - [ ] **Non-TUI mode:** Run `pi -e ./src/index.ts -p "inspect transcript.json and report entry count"` to verify print mode works without UI errors.
 
@@ -565,5 +559,5 @@ Run with `pi -e ./src/index.ts` and `"showCacheMissNotices": true` in `~/.pi/age
    - Implement `src/prompt.ts` and `src/index.ts` connecting `session_start`, `before_agent_start`, `turn_start`, `message_end`, `tool_result`, `turn_end`, `context` (idle external-edit bridge only), `session_before_compact`, `session_compact`, `session_tree`, and `session_shutdown`.
 3. **Phase 3 — Daily-Driver Polish:**
    - Implement `src/commands.ts` (`/freehand status|path|mode|sync|diff|undo`), CLI flags, and footer status widget.
-4. **Phase 4 — Live Validation on Claude Opus 5.5:**
-   - Execute the full manual verification checklist above against local Pi `1.5.2` + Claude Opus 5.5, tune prompt wording and meter formatting based on real behavior, and lock in `CHANGELOG.md`.
+4. **Phase 4 — Live Validation:**
+   - Execute the full manual verification checklist above against local Pi `1.5.2` (starting with Claude Opus 5.5), verify prompt-cache behavior and recovery flows in real sessions, and lock in `CHANGELOG.md`.
