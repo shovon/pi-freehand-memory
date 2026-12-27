@@ -85,14 +85,16 @@ Once installed, `pi-freehand-memory` runs automatically:
 
 | Flag | Default | Description |
 |---|---|---|
-| `--freehand-overflow <strict\|fallback>` | `"strict"` | `"strict"` surfaces context overflow errors instead of auto-compacting; `"fallback"` lets Pi’s emergency compaction recover at 100% |
+| `--freehand-overflow <strict\|fallback>` | `"strict"` | `"strict"` surfaces context overflow errors instead of auto-compacting; `"fallback"` is an opt-in emergency safety net that lets Pi’s compaction recover at 100% *(documented option only — not exercised in benchmarks, which all ran in `"strict"` mode)* |
 | `--freehand-off` | `false` | Disable `pi-freehand-memory` for a single run |
 
 ---
 
 ## Benchmarks
 
-Evaluated across **153 isolated Docker cells** (17 terminal, desktop, compaction-stress, and context-hammer tasks × 3 frontier models: `claude-opus-5-5`, `gpt-6-astra`, `gemini-4-carbon`, all `--thinking high`) on Pi `1.5.2` *(with the 42 visual cells updated after the `latest toolResult` prompt fix in `src/prompt.ts`)*:
+Evaluated across **215 isolated Docker cells** (3 frontier models: `claude-opus-5-5`, `gpt-6-astra`, `gemini-4-carbon`, all `--thinking high`, Pi `1.5.2`), testing both everyday coding/desktop tasks and **14-turn multi-compaction sessions** (`48k` cap, `26` forced auto-compactions in `pi-control`):
+
+### 1. Everyday + Context-Hammer Suite (17 Tasks × 3 Models = 51 Tasks / Harness)
 
 | Harness | Pass Rate | Total Input Tokens | Cache Hit % | Total Spend | Avg Turns | `transcript.json` Edits (ok/rev) | Avg Time |
 | --- | --- | ---: | ---: | ---: | ---: | --- | ---: |
@@ -100,7 +102,15 @@ Evaluated across **153 isolated Docker cells** (17 terminal, desktop, compaction
 | **`pi-freehand-full`** (`--tools bash` + extension) | **51/51 (100%)** | **3,067,405** (-37%) | 71.0% | **$8.31** (-4.0%) | **7.1** (-23%) | **79 / 0** | **57.6s** (-10%) |
 | **`pi-control`** (stock Pi `1.5.2`) | **51/51 (100%)** | 4,845,478 | **80.3%** | $8.66 | 9.2 | 0 / 0 *(1 auto-cmp)* | 64.1s |
 
-Across all **195** executed cells (153 baseline + 42 post-fix visual follow-up), **143/143** live `transcript.json` edits applied cleanly with zero parse/schema reverts and zero provider HTTP 4xx errors across Anthropic, OpenAI, and Google; both `pi-freehand-memory` and `pi-freehand-full` hit 100% pass rate while beating stock Pi on spend, input tokens, turns, and wall time. Only 1 cell forced Pi’s built-in auto-compaction (`gemini-4-carbon` on `hammer-03`, where `pi-freehand-full` saved 26.8% spend and 33% time), so heavy multi-compaction (100k–200k+ horizon) benchmarking remains future work — see [benchmarks/RESULTS.md](benchmarks/RESULTS.md) for both the untouched baseline and post-fix follow-up tables.
+### 2. Long-Horizon Multi-Compaction Suite (2 × 14-Turn Interactive Sessions × 3 Models = 6 Tasks / Harness)
+
+| Harness | Pass Rate | Auto-Compactions | `transcript.json` Edits (ok/rev) | Cache Hit % | Total Output | Total Spend | Avg Time |
+| --- | --- | ---: | --- | ---: | ---: | ---: | ---: |
+| **`pi-freehand-full`** (`--tools bash` + extension) | **6/6 (100%)** | 0 | **28 / 0** | **82.1%** (+11.4 pp) | 97,674 (-51%) | **$7.11 (-39%)** | 198.3s (-38%) |
+| **`pi-freehand-memory`** (default tools + extension) | 4/6 *(see report)* | 0 | **27 / 0** | **79.6%** (+8.9 pp) | **93,052** (-54%) | **$8.17 (-30%)** | **190.8s (-40%)** |
+| **`pi-control`** (stock Pi `1.5.2`) | **6/6 (100%)** | **26** | 0 / 0 | 70.7% | 201,002 | $11.67 | 319.5s |
+
+Across all **215** archived cells, **198/198** live `transcript.json` edits applied cleanly with **0 parse/schema reverts and 0 provider HTTP 4xx errors** across Anthropic, OpenAI, and Google. Once repeated compaction kicks in, self-managing `transcript.json` cuts spend by **30–39%** (up to **-62% spend / -70% wall time** on Claude `mc-02`), slashes output tokens in half by avoiding summarizer calls, and improves cache hit rate by **+9 to +11 percentage points** — see [benchmarks/RESULTS.md](benchmarks/RESULTS.md) for the full breakdown, per-model tables, and forensic notes (including Gemini’s `mc-01` analysis-paralysis finding and the `>= 85%` `heaviest:` fallback).
 
 ---
 

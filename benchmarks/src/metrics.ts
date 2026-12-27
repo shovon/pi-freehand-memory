@@ -39,7 +39,7 @@ export interface TurnRecord {
 
 export interface RunResult {
 	taskId: string;
-	category: "terminal" | "desktop" | "compaction" | "hammer";
+	category: "terminal" | "desktop" | "compaction" | "hammer" | "multi-compaction";
 	harness: HarnessId;
 	provider: ProviderId;
 	model: string;
@@ -113,19 +113,21 @@ export function renderMarkdownReport(results: RunResult[], meta: { runId: string
 	lines.push("## Overall Summary by Harness");
 	lines.push("");
 	lines.push(
-		"| Harness | Score | Terminal | Desktop | Compaction | Hammer | Total In | Cache Hit % | Total Out | Spend ($) | Avg Turns | Edits (ok/rev) | Compactions | Avg Time (s) |",
+		"| Harness | Score | Terminal | Desktop | Compaction | Hammer | MultiCmp | Total In | Cache Hit % | Total Out | Spend ($) | Avg Turns | Edits (ok/rev) | Compactions | Avg Time (s) |",
 	);
-	lines.push("| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |");
+	lines.push("| --- | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |");
 	for (const [harness, list] of byHarness.entries()) {
 		const passed = list.filter((r) => r.passed).length;
 		const term = list.filter((r) => r.category === "terminal");
 		const desk = list.filter((r) => r.category === "desktop");
 		const cmp = list.filter((r) => r.category === "compaction");
 		const ham = list.filter((r) => r.category === "hammer");
+		const mc = list.filter((r) => r.category === "multi-compaction");
 		const termPass = term.filter((r) => r.passed).length;
 		const deskPass = desk.filter((r) => r.passed).length;
 		const cmpPass = cmp.filter((r) => r.passed).length;
 		const hamPass = ham.filter((r) => r.passed).length;
+		const mcPass = mc.filter((r) => r.passed).length;
 		const totalIn = list.reduce((a, r) => a + r.tokens.inputTotal, 0);
 		const totalCache = list.reduce((a, r) => a + r.tokens.cacheRead, 0);
 		const totalOut = list.reduce((a, r) => a + r.tokens.output, 0);
@@ -140,7 +142,7 @@ export function renderMarkdownReport(results: RunResult[], meta: { runId: string
 		const avgSec = list.reduce((a, r) => a + r.durationMs, 0) / list.length / 1000;
 		const cachePct = totalIn > 0 ? ((totalCache / totalIn) * 100).toFixed(1) : "0.0";
 		lines.push(
-			`| ${harness} | ${passed}/${list.length} (${((passed / list.length) * 100).toFixed(0)}%) | ${termPass}/${term.length} | ${deskPass}/${desk.length} | ${cmpPass}/${cmp.length} | ${hamPass}/${ham.length} | ${totalIn.toLocaleString("en-US")} | ${cachePct}% | ${totalOut.toLocaleString("en-US")} | $${totalUsd.toFixed(4)} | ${avgTurns.toFixed(1)} | ${editsOk}/${editsRev} | ${compactions} | ${avgSec.toFixed(1)} |`,
+			`| ${harness} | ${passed}/${list.length} (${((passed / list.length) * 100).toFixed(0)}%) | ${termPass}/${term.length} | ${deskPass}/${desk.length} | ${cmpPass}/${cmp.length} | ${hamPass}/${ham.length} | ${mcPass}/${mc.length} | ${totalIn.toLocaleString("en-US")} | ${cachePct}% | ${totalOut.toLocaleString("en-US")} | $${totalUsd.toFixed(4)} | ${avgTurns.toFixed(1)} | ${editsOk}/${editsRev} | ${compactions} | ${avgSec.toFixed(1)} |`,
 		);
 	}
 
@@ -157,9 +159,9 @@ export function renderMarkdownReport(results: RunResult[], meta: { runId: string
 	lines.push("## Summary by Model & Harness");
 	lines.push("");
 	lines.push(
-		"| Model | Harness | Score | Terminal | Desktop | Compaction | Hammer | Total In | Cache Hit % | Total Out | Spend ($) | Avg Turns | Edits (ok/rev) | Compactions | Avg Time (s) |",
+		"| Model | Harness | Score | Terminal | Desktop | Compaction | Hammer | MultiCmp | Total In | Cache Hit % | Total Out | Spend ($) | Avg Turns | Edits (ok/rev) | Compactions | Avg Time (s) |",
 	);
-	lines.push("| --- | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |");
+	lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |");
 	for (const [key, list] of byModelHarness.entries()) {
 		const [model, harness] = key.split(" | ");
 		const passed = list.filter((r) => r.passed).length;
@@ -167,10 +169,12 @@ export function renderMarkdownReport(results: RunResult[], meta: { runId: string
 		const desk = list.filter((r) => r.category === "desktop");
 		const cmp = list.filter((r) => r.category === "compaction");
 		const ham = list.filter((r) => r.category === "hammer");
+		const mc = list.filter((r) => r.category === "multi-compaction");
 		const termUsd = term.reduce((a, r) => a + r.dollars, 0);
 		const deskUsd = desk.reduce((a, r) => a + r.dollars, 0);
 		const cmpUsd = cmp.reduce((a, r) => a + r.dollars, 0);
 		const hamUsd = ham.reduce((a, r) => a + r.dollars, 0);
+		const mcUsd = mc.reduce((a, r) => a + r.dollars, 0);
 		const totalIn = list.reduce((a, r) => a + r.tokens.inputTotal, 0);
 		const totalCache = list.reduce((a, r) => a + r.tokens.cacheRead, 0);
 		const totalOut = list.reduce((a, r) => a + r.tokens.output, 0);
@@ -185,7 +189,7 @@ export function renderMarkdownReport(results: RunResult[], meta: { runId: string
 		const avgSec = list.reduce((a, r) => a + r.durationMs, 0) / list.length / 1000;
 		const cachePct = totalIn > 0 ? ((totalCache / totalIn) * 100).toFixed(1) : "0.0";
 		lines.push(
-			`| ${model} | ${harness} | ${passed}/${list.length} (${((passed / list.length) * 100).toFixed(0)}%) | ${term.filter((r) => r.passed).length}/${term.length} ($${termUsd.toFixed(3)}) | ${desk.filter((r) => r.passed).length}/${desk.length} ($${deskUsd.toFixed(3)}) | ${cmp.filter((r) => r.passed).length}/${cmp.length} ($${cmpUsd.toFixed(3)}) | ${ham.filter((r) => r.passed).length}/${ham.length} ($${hamUsd.toFixed(3)}) | ${totalIn.toLocaleString("en-US")} | ${cachePct}% | ${totalOut.toLocaleString("en-US")} | $${totalUsd.toFixed(4)} | ${avgTurns.toFixed(1)} | ${editsOk}/${editsRev} | ${compactions} | ${avgSec.toFixed(1)} |`,
+			`| ${model} | ${harness} | ${passed}/${list.length} (${((passed / list.length) * 100).toFixed(0)}%) | ${term.filter((r) => r.passed).length}/${term.length} ($${termUsd.toFixed(3)}) | ${desk.filter((r) => r.passed).length}/${desk.length} ($${deskUsd.toFixed(3)}) | ${cmp.filter((r) => r.passed).length}/${cmp.length} ($${cmpUsd.toFixed(3)}) | ${ham.filter((r) => r.passed).length}/${ham.length} ($${hamUsd.toFixed(3)}) | ${mc.filter((r) => r.passed).length}/${mc.length} ($${mcUsd.toFixed(3)}) | ${totalIn.toLocaleString("en-US")} | ${cachePct}% | ${totalOut.toLocaleString("en-US")} | $${totalUsd.toFixed(4)} | ${avgTurns.toFixed(1)} | ${editsOk}/${editsRev} | ${compactions} | ${avgSec.toFixed(1)} |`,
 		);
 	}
 
@@ -194,16 +198,16 @@ export function renderMarkdownReport(results: RunResult[], meta: { runId: string
 	lines.push("## Per-Task Breakdown");
 	lines.push("");
 	lines.push(
-		"| Task | Cat | Model | Harness | Pass | Turns | In (Cached%) | Out | Peak Ctx | Spend ($) | Edits (ok/parse/schema/400) | Sec | Error |",
+		"| Task | Cat | Model | Harness | Pass | Turns | In (Cached%) | Out | Peak Ctx | Spend ($) | Edits (ok/parse/schema/400) | Cmp | Sec | Error |",
 	);
-	lines.push("| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | --- |");
+	lines.push("| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | --- |");
 	for (const r of results) {
 		const cachePct =
 			r.tokens.inputTotal > 0 ? `${((r.tokens.cacheRead / r.tokens.inputTotal) * 100).toFixed(0)}%` : "0%";
 		const editsStr = `${r.edits.adopted}/${r.edits.parseReverts}/${r.edits.schemaReverts}/${r.edits.api400Reverts}`;
 		const err = r.error ? r.error.replaceAll("\n", " ").slice(0, 80) : "";
 		lines.push(
-			`| ${r.taskId} | ${r.category} | ${r.provider}/${r.model} | ${r.harness} | ${r.passed ? "PASS" : "FAIL"} | ${r.turns} | ${r.tokens.inputTotal.toLocaleString("en-US")} (${cachePct}) | ${r.tokens.output.toLocaleString("en-US")} | ${r.peakContextTokens.toLocaleString("en-US")} | $${r.dollars.toFixed(4)} | ${editsStr} | ${(r.durationMs / 1000).toFixed(1)} | ${err} |`,
+			`| ${r.taskId} | ${r.category} | ${r.provider}/${r.model} | ${r.harness} | ${r.passed ? "PASS" : "FAIL"} | ${r.turns} | ${r.tokens.inputTotal.toLocaleString("en-US")} (${cachePct}) | ${r.tokens.output.toLocaleString("en-US")} | ${r.peakContextTokens.toLocaleString("en-US")} | $${r.dollars.toFixed(4)} | ${editsStr} | ${r.compactions} | ${(r.durationMs / 1000).toFixed(1)} | ${err} |`,
 		);
 	}
 	lines.push("");

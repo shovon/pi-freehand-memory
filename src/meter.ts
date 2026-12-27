@@ -19,6 +19,11 @@ export interface MeterFormatOptions {
 	contextWindow: number;
 	isEstimatedContext: boolean;
 	transcriptPath: string;
+	/**
+	 * Optional emergency-fallback hint: top heaviest entries in transcript.json.
+	 * Only rendered when context pressure reaches CRITICAL (>= 85%) so normal turns stay minimal.
+	 */
+	heaviestEntries?: ReadonlyArray<{ id: string; estTokens: number }>;
 }
 
 function addUsage(
@@ -151,6 +156,19 @@ export function formatMeterLine(options: MeterFormatOptions): string {
 	const warning = getPressureWarning(ctxPercent);
 	if (warning) {
 		parts.push(warning);
+	}
+
+	if (
+		ctxPercent !== null &&
+		ctxPercent >= 85 &&
+		options.heaviestEntries &&
+		options.heaviestEntries.length > 0
+	) {
+		const top = options.heaviestEntries
+			.slice(0, 3)
+			.map((e) => `${e.id}(${formatCompactTokens(e.estTokens)})`)
+			.join(", ");
+		parts.push(`heaviest: ${top}`);
 	}
 
 	return parts.join(" | ");

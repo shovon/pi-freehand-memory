@@ -14,6 +14,7 @@ import { emptyEdits, emptyTokens, renderMarkdownReport, type RunResult } from ".
 import { COMPACTION_TASKS } from "./tasks/compaction.ts";
 import { DESKTOP_TASKS } from "./tasks/desktop.ts";
 import { HAMMER_TASKS } from "./tasks/hammer.ts";
+import { MULTI_COMPACTION_TASKS } from "./tasks/multi_compaction.ts";
 import { TERMINAL_TASKS } from "./tasks/terminal.ts";
 import type { BenchTask } from "./tasks/types.ts";
 
@@ -21,7 +22,13 @@ loadDotEnv();
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const EXTENSION_REPO_ROOT = resolve(__dirname, "..", "..");
-const ALL_TASKS: BenchTask[] = [...TERMINAL_TASKS, ...DESKTOP_TASKS, ...COMPACTION_TASKS, ...HAMMER_TASKS];
+const ALL_TASKS: BenchTask[] = [
+	...TERMINAL_TASKS,
+	...DESKTOP_TASKS,
+	...COMPACTION_TASKS,
+	...HAMMER_TASKS,
+	...MULTI_COMPACTION_TASKS,
+];
 
 function parseArgs(argv: string[]) {
 	const get = (flag: string): string | undefined => {
@@ -97,6 +104,7 @@ function selectTasks(suite: string, taskFilter?: string[]): BenchTask[] {
 	if (suite === "desktop") return DESKTOP_TASKS;
 	if (suite === "compaction") return COMPACTION_TASKS;
 	if (suite === "hammer") return HAMMER_TASKS;
+	if (suite === "multi-compaction") return MULTI_COMPACTION_TASKS;
 	if (suite === "smoke") return [TERMINAL_TASKS[0]!, DESKTOP_TASKS[0]!, COMPACTION_TASKS[0]!, HAMMER_TASKS[0]!];
 	return ALL_TASKS;
 }
@@ -156,6 +164,7 @@ async function main() {
 					harnessOut = await runPiHarness({
 						harness,
 						taskPrompt: task.prompt,
+						taskPrompts: task.prompts,
 						isDesktop: task.isDesktop ?? task.category === "desktop",
 						model,
 						container,

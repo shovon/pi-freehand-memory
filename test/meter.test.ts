@@ -113,9 +113,28 @@ describe("meter", () => {
 			contextWindow: 1_000_000,
 			isEstimatedContext: true,
 			transcriptPath: "/tmp/t.json",
+			heaviestEntries: [
+				{ id: "u1", estTokens: 4800 },
+				{ id: "t4", estTokens: 3200 },
+				{ id: "u3", estTokens: 2100 },
+				{ id: "t1", estTokens: 900 },
+			],
 		});
 		assert.match(line, /context ~860,000 \/ 1,000,000 \(86\.0%\)/);
 		assert.match(line, /CRITICAL CONTEXT/);
+		assert.match(line, /heaviest: u1\(4\.8k\), t4\(3\.2k\), u3\(2\.1k\)/);
+		assert.doesNotMatch(line, /t1\(/);
+
+		const lineBelowCritical = formatMeterLine({
+			stats,
+			contextTokens: 750_000,
+			contextWindow: 1_000_000,
+			isEstimatedContext: false,
+			transcriptPath: "/tmp/t.json",
+			heaviestEntries: [{ id: "u1", estTokens: 4800 }],
+		});
+		assert.match(lineBelowCritical, /HIGH CONTEXT/);
+		assert.doesNotMatch(lineBelowCritical, /heaviest:/);
 
 		assert.equal(getPressureWarning(69.9), undefined);
 		assert.match(getPressureWarning(70)!, /HIGH CONTEXT/);

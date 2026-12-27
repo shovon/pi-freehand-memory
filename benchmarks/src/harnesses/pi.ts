@@ -14,6 +14,8 @@ import {
 export interface PiHarnessInput {
 	harness: HarnessId;
 	taskPrompt: string;
+	/** Optional multi-turn user prompt sequence executed sequentially in one Pi session. */
+	taskPrompts?: string[];
 	isDesktop: boolean;
 	model: ModelSpec;
 	container: DockerTaskContainer;
@@ -61,6 +63,11 @@ function buildBenchGuardExtension(maxTurns: number, maxDollars: number, contextW
 export default function (pi) {
   let turns = 0;
   let stopped = false;
+
+  // In multi-prompt sessions (pi -p -- msg1 msg2 ...), suppress remaining queued prompts once stopped.
+  pi.on("input", () => {
+    if (stopped) return { action: "handled" };
+  });
 
   pi.on("turn_end", (_event, ctx) => {
     if (stopped) return;
@@ -181,13 +188,18 @@ export async function runPiHarness(input: PiHarnessInput): Promise<PiHarnessOutp
 
 	const { envName, apiKey } = resolveApiKeyEnv(model);
 
-	// Configure Pi settings per harness
+	// Configure Pi settings per harness.
+	// Keep at least 16,384 reserveTokens (Pi's default) whenever cap >= 44k so `--thinking high`
+	// never starves max_tokens into `stopReason: "length"`, while keeping keepRecentTokens modest
+	// enough to leave >= 15k runway between compactions (avoiding artificial every-turn thrashing).
 	const isFreehand = harness !== "pi-control";
 	const reserveTokens = input.contextWindowCap
-		? Math.min(16384, Math.floor(input.contextWindowCap * 0.3))
+		? input.contextWindowCap >= 44_000
+			? 16384
+			: Math.floor(input.contextWindowCap * 0.3)
 		: undefined;
 	const keepRecentTokens = input.contextWindowCap
-		? Math.min(12000, Math.floor(input.contextWindowCap * 0.25))
+		? Math.min(10000, Math.floor(input.contextWindowCap * 0.22))
 		: undefined;
 	const settings = {
 		compaction: {
@@ -214,12 +226,19 @@ export async function runPiHarness(input: PiHarnessInput): Promise<PiHarnessOutp
 		buildBenchGuardExtension(input.maxTurns, input.maxDollars, input.contextWindowCap),
 	);
 
-	// Write prompt + optional desktop appendix to files under /session so shell quoting is rock-solid
-	writeFileSync(join(sessionHost, "task.md"), `${input.taskPrompt.trim()}\n`);
+	// Write prompt(s) + optional desktop appendix to files under /session so shell quoting is rock-solid
+	const promptsToSend =
+		input.taskPrompts && input.taskPrompts.length > 0 ? input.taskPrompts : [input.taskPrompt];
+	const promptArgExprs: string[] = [];
+	for (let i = 0; i < promptsToSend.length; i++) {
+		const fname = promptsToSend.length === 1 ? "task.md" : `turn-${String(i + 1).padStart(2, "0")}.md`;
+		writeFileSync(join(sessionHost, fname), `${promptsToSend[i]!.trim()}\n`);
+		promptArgExprs.push(`"$(cat /session/${fname})"`);
+	}
 
 	const desktopAppendix = input.isDesktop
 		? harness === "pi-freehand-full"
-			? "A virtual X11 desktop is running on DISPLAY=:99 (1280x800). You can capture screenshots (e.g. scrot /tmp/screen.png) and control the GUI (e.g. xdotool) from bash. To view a screenshot visually, attach it to an entry in transcript.json using {\"type\": \"image_file\", \"path\": \"/tmp/screen.png\"}."
+			? "A virtual X11 desktop is running on DISPLAY=:99 (1280x800). You can capture screenshots (e.g. scrot /tmp/screen.png) and control the GUI (e.g. xdotool) from bash. To view a screenshot visually, attach it to the latest toolResult (or user) entry in transcript.json using {\"type\": \"image_file\", \"path\": \"/tmp/screen.png\"}."
 			: "A virtual X11 desktop is running on DISPLAY=:99 (1280x800). You can capture screenshots (e.g. scrot /tmp/screen.png) and control the GUI (e.g. xdotool) from bash. You can inspect screenshots visually using the read tool on the PNG file."
 		: "";
 	if (desktopAppendix) {
@@ -258,7 +277,7 @@ export async function runPiHarness(input: PiHarnessInput): Promise<PiHarnessOutp
 	if (desktopAppendix) {
 		piArgs.push("--append-system-prompt", '"$(cat /session/desktop-appendix.txt)"');
 	}
-	piArgs.push("--", '"$(cat /session/task.md)"');
+	piArgs.push("--", ...promptArgExprs);
 
 	const cmd = `${piArgs.join(" ")} >/session/pi-events.jsonl 2>/session/pi-stderr.log`;
 	const execRes = await container.runInternalScript(cmd, 900, {
@@ -346,7 +365,7 @@ export async function runPiHarness(input: PiHarnessInput): Promise<PiHarnessOutp
 					lastErrorMsg = String(msg.errorMessage ?? "assistant error");
 					if (/\b4\d\d\b/.test(lastErrorMsg)) {
 						http4xxErrors++;
-						edits.api400Reverts++;
+						if (isFreehand) edits.api400Reverts++;
 					}
 				}
 

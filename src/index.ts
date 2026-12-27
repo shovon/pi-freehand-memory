@@ -292,12 +292,23 @@ export default function piFreehandExtension(pi: ExtensionAPI): void {
 			state.sessionStartMs,
 		);
 
+		const ctxPercent = contextWindow > 0 ? (contextTokens / contextWindow) * 100 : null;
+		const heaviestEntries =
+			ctxPercent !== null && ctxPercent >= 85 && state.snapshot
+				? [...state.snapshot.file.entries]
+						.filter((e) => e.estTokens > 0)
+						.sort((a, b) => b.estTokens - a.estTokens)
+						.slice(0, 3)
+						.map((e) => ({ id: e.id, estTokens: e.estTokens }))
+				: undefined;
+
 		const meterLine = formatMeterLine({
 			stats,
 			contextTokens,
 			contextWindow,
 			isEstimatedContext,
 			transcriptPath: state.paths.transcriptPath,
+			heaviestEntries,
 		});
 
 		return {
