@@ -90,6 +90,20 @@ Once installed, `pi-freehand-memory` runs automatically:
 
 ---
 
+## Benchmarks
+
+Evaluated across **153 isolated Docker cells** (17 terminal, desktop, compaction-stress, and context-hammer tasks × 3 frontier models: `claude-opus-5-5`, `gpt-6-astra`, `gemini-4-carbon`, all `--thinking high`) on Pi `1.5.2` *(with the 42 visual cells updated after the `latest toolResult` prompt fix in `src/prompt.ts`)*:
+
+| Harness | Pass Rate | Total Input Tokens | Cache Hit % | Total Spend | Avg Turns | `transcript.json` Edits (ok/rev) | Avg Time |
+| --- | --- | ---: | ---: | ---: | ---: | --- | ---: |
+| **`pi-freehand-memory`** (default tools + extension) | **51/51 (100%)** | 3,823,563 (-21%) | 76.1% | **$8.17** (-5.7%) | 8.4 (-9%) | **2 / 0** | 58.8s (-8%) |
+| **`pi-freehand-full`** (`--tools bash` + extension) | **51/51 (100%)** | **3,067,405** (-37%) | 71.0% | **$8.31** (-4.0%) | **7.1** (-23%) | **79 / 0** | **57.6s** (-10%) |
+| **`pi-control`** (stock Pi `1.5.2`) | **51/51 (100%)** | 4,845,478 | **80.3%** | $8.66 | 9.2 | 0 / 0 *(1 auto-cmp)* | 64.1s |
+
+Across all **195** executed cells (153 baseline + 42 post-fix visual follow-up), **143/143** live `transcript.json` edits applied cleanly with zero parse/schema reverts and zero provider HTTP 4xx errors across Anthropic, OpenAI, and Google; both `pi-freehand-memory` and `pi-freehand-full` hit 100% pass rate while beating stock Pi on spend, input tokens, turns, and wall time. Only 1 cell forced Pi’s built-in auto-compaction (`gemini-4-carbon` on `hammer-03`, where `pi-freehand-full` saved 26.8% spend and 33% time), so heavy multi-compaction (100k–200k+ horizon) benchmarking remains future work — see [benchmarks/RESULTS.md](benchmarks/RESULTS.md) for both the untouched baseline and post-fix follow-up tables.
+
+---
+
 ## Development & Internals
 
 ```bash

@@ -22,7 +22,8 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "test": "node --test test/*.test.ts"
+    "test": "node --test test/*.test.ts",
+    "bench": "node benchmarks/src/runner.ts"
   },
   "peerDependencies": {
     "@earendil-works/pi-agent-core": "*",

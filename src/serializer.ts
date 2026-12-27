@@ -30,7 +30,7 @@ export function estimateContentTokens(content: string | readonly EditableContent
 	for (const block of content) {
 		if (block.type === "text") {
 			chars += block.text.length;
-		} else if (block.type === "image_ref") {
+		} else if (block.type === "image_ref" || block.type === "image_file" || block.type === "image") {
 			imageTokens += IMAGE_ESTIMATED_TOKENS;
 		} else if (block.type === "toolCall") {
 			chars += block.name.length + JSON.stringify(block.arguments ?? {}).length + 16;

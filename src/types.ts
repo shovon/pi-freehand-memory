@@ -25,6 +25,18 @@ export interface EditableImageRefBlock {
 	bytes: number;
 }
 
+export interface EditableImageFileBlock {
+	type: "image_file";
+	path: string;
+	mimeType?: string;
+}
+
+export interface EditableInlineImageBlock {
+	type: "image";
+	mimeType: string;
+	data: string;
+}
+
 export interface EditableToolCallBlock {
 	type: "toolCall";
 	id: string;
@@ -35,6 +47,8 @@ export interface EditableToolCallBlock {
 export type EditableContentBlock =
 	| EditableTextBlock
 	| EditableImageRefBlock
+	| EditableImageFileBlock
+	| EditableInlineImageBlock
 	| EditableToolCallBlock;
 
 export interface TranscriptEntry {

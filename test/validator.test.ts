@@ -183,4 +183,20 @@ describe("validator", () => {
 		assert.equal(r2.ok, false);
 		if (!r2.ok) assert.match(r2.errors[0]!, /first remaining entry/);
 	});
+
+	it("rejects missing image_file paths and unsupported inline image mimeTypes", () => {
+		const snap = buildBaseSnapshot();
+
+		const missingFile = structuredClone(snap.file);
+		missingFile.entries[2]!.content = [{ type: "image_file", path: "/nonexistent/shot.png" }];
+		const r1 = validateTranscriptJson(JSON.stringify(missingFile), snap);
+		assert.equal(r1.ok, false);
+		if (!r1.ok) assert.match(r1.errors[0]!, /path does not exist/);
+
+		const badMime = structuredClone(snap.file);
+		badMime.entries[2]!.content = [{ type: "image", mimeType: "text/plain", data: "AAAA" }];
+		const r2 = validateTranscriptJson(JSON.stringify(badMime), snap);
+		assert.equal(r2.ok, false);
+		if (!r2.ok) assert.match(r2.errors[0]!, /valid "mimeType"/);
+	});
 });

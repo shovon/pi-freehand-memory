@@ -1,3 +1,4 @@
+import { existsSync, readFileSync, statSync } from "node:fs";
 import type {
 	EditableContentBlock,
 	EditableToolCallBlock,
@@ -7,6 +8,29 @@ import type {
 	ValidatedEntry,
 	ValidationOutcome,
 } from "./types.ts";
+
+const MAX_IMAGE_FILE_BYTES = 15 * 1024 * 1024;
+const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+
+export function detectImageMimeTypeFromBuffer(buf: Buffer): string | undefined {
+	if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+		return "image/png";
+	}
+	if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+		return "image/jpeg";
+	}
+	if (buf.length >= 6 && buf.subarray(0, 6).toString("ascii").startsWith("GIF8")) {
+		return "image/gif";
+	}
+	if (
+		buf.length >= 12 &&
+		buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+		buf.subarray(8, 12).toString("ascii") === "WEBP"
+	) {
+		return "image/webp";
+	}
+	return undefined;
+}
 
 const USER_EQUIVALENT_ROLES = new Set<TranscriptRole>([
 	"user",
@@ -103,9 +127,82 @@ function validateUserOrToolBlocks(
 				mimeType: typeof block.mimeType === "string" ? block.mimeType : img.mimeType,
 				bytes: typeof block.bytes === "number" ? block.bytes : Math.floor((img.data.length * 3) / 4),
 			});
+		} else if (block.type === "image_file") {
+			if (typeof block.path !== "string" || block.path.trim().length === 0) {
+				errors.push(`Entry "${entryId}" content[${i}] (image_file) requires a non-empty string "path".`);
+				return null;
+			}
+			const filePath = block.path.trim();
+			if (!existsSync(filePath)) {
+				errors.push(`Entry "${entryId}" content[${i}] (image_file) path does not exist: "${filePath}".`);
+				return null;
+			}
+			let stat;
+			try {
+				stat = statSync(filePath);
+			} catch (err) {
+				errors.push(
+					`Entry "${entryId}" content[${i}] (image_file) cannot stat "${filePath}": ${err instanceof Error ? err.message : String(err)}`,
+				);
+				return null;
+			}
+			if (!stat.isFile() || stat.size === 0 || stat.size > MAX_IMAGE_FILE_BYTES) {
+				errors.push(
+					`Entry "${entryId}" content[${i}] (image_file) "${filePath}" must be a non-empty file <= ${MAX_IMAGE_FILE_BYTES} bytes.`,
+				);
+				return null;
+			}
+			let header: Buffer;
+			try {
+				header = readFileSync(filePath).subarray(0, 16);
+			} catch (err) {
+				errors.push(
+					`Entry "${entryId}" content[${i}] (image_file) cannot read "${filePath}": ${err instanceof Error ? err.message : String(err)}`,
+				);
+				return null;
+			}
+			const detectedMime = detectImageMimeTypeFromBuffer(header);
+			const explicitMime = typeof block.mimeType === "string" ? block.mimeType.trim().toLowerCase() : undefined;
+			const mimeType = detectedMime ?? explicitMime;
+			if (!mimeType || !ALLOWED_IMAGE_MIMES.has(mimeType)) {
+				errors.push(
+					`Entry "${entryId}" content[${i}] (image_file) "${filePath}" is not a supported image format (png, jpeg, webp, gif).`,
+				);
+				return null;
+			}
+			hasNonEmptyContent = true;
+			normalized.push({
+				type: "image_file",
+				path: filePath,
+				mimeType,
+			});
+		} else if (block.type === "image") {
+			const mimeType =
+				typeof block.mimeType === "string"
+					? block.mimeType.trim().toLowerCase()
+					: typeof block.media_type === "string"
+						? block.media_type.trim().toLowerCase()
+						: "";
+			const data = typeof block.data === "string" ? block.data.trim() : "";
+			if (!ALLOWED_IMAGE_MIMES.has(mimeType)) {
+				errors.push(
+					`Entry "${entryId}" content[${i}] (image) requires a valid "mimeType" (image/png, image/jpeg, image/webp, image/gif).`,
+				);
+				return null;
+			}
+			if (data.length === 0) {
+				errors.push(`Entry "${entryId}" content[${i}] (image) requires non-empty base64 "data".`);
+				return null;
+			}
+			hasNonEmptyContent = true;
+			normalized.push({
+				type: "image",
+				mimeType,
+				data,
+			});
 		} else {
 			errors.push(
-				`Entry "${entryId}" (${role}) content[${i}] has unsupported block type "${block.type}". Allowed: "text", "image_ref".`,
+				`Entry "${entryId}" (${role}) content[${i}] has unsupported block type "${block.type}". Allowed: "text", "image_ref", "image_file", "image".`,
 			);
 			return null;
 		}

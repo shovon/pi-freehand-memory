@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, ImageContent, TextContent, ToolCall, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import type {
@@ -38,6 +39,19 @@ function rehydrateUserOrToolContent(
 			if (original) {
 				blocks.push({ ...original });
 			}
+		} else if (block.type === "image_file") {
+			const buf = readFileSync(block.path);
+			blocks.push({
+				type: "image",
+				data: buf.toString("base64"),
+				mimeType: block.mimeType ?? "image/png",
+			});
+		} else if (block.type === "image") {
+			blocks.push({
+				type: "image",
+				data: block.data,
+				mimeType: block.mimeType,
+			});
 		}
 	}
 	return blocks;

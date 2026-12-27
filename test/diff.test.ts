@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { SessionEntry, SessionProjection } from "@earendil-works/pi-coding-agent";
 import {
@@ -240,5 +243,32 @@ describe("diff engine", () => {
 
 		const t1Restore = undo.drafts.find((d) => d.targetId === "t1")!;
 		assert.deepEqual(t1Restore.replacement, { content: [{ type: "text", text: "first trim" }] });
+	});
+
+	it("materializes image_file and inline image blocks into native ImageContent", () => {
+		const { snap } = buildSnapshot();
+		const dir = mkdtempSync(join(tmpdir(), "pi-freehand-img-test-"));
+		const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01, 0x02]);
+		const pngPath = join(dir, "shot.png");
+		writeFileSync(pngPath, pngBytes);
+		try {
+			const edited = structuredClone(snap.file);
+			edited.entries[2]!.content = [
+				{ type: "text", text: "Captured screenshot" },
+				{ type: "image_file", path: pngPath },
+				{ type: "image", mimeType: "image/jpeg", data: "AAAA" },
+			];
+			const res = validateAndDiffTranscript(JSON.stringify(edited), snap);
+			assert.equal(res.ok, true);
+			if (!res.ok || !res.changed) return;
+			const t1Draft = res.drafts.find((d) => d.targetId === "t1")!;
+			assert.deepEqual(t1Draft.replacement?.content, [
+				{ type: "text", text: "Captured screenshot" },
+				{ type: "image", mimeType: "image/png", data: pngBytes.toString("base64") },
+				{ type: "image", mimeType: "image/jpeg", data: "AAAA" },
+			]);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
